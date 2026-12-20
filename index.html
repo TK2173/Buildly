@@ -1,14 +1,13 @@
 <!DOCTYPE html>
 <html lang="ru">
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#040a1c">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>BUILDLY</title>
-<meta name="claude:search" content="Тёмный премиальный интерфейс Telegram Mini App для приёма индивидуальных заказов на разработку: главная, каталог категорий, форма заказа, список заявок и профиль. Стиль жидкого стекла в тёмно-синих и ярко-синих тонах. Похож на мобильное SaaS-приложение.">
-<!-- Telegram SDK (https://telegram.org/js/telegram-web-app.js) подключается только в версии для GitHub Pages -->
+<meta name="claude:search" content="Тёмный премиальный интерфейс Telegram Mini App для приёма индивидуальных заказов на разработку. Стиль жидкого стекла в тёмно-синих и ярко-синих тонах.">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
 
 <style>
 :root{--bg:#040a1c;--bl:#2f6bff;--cy:#22d3ee;--tx:#eaf1ff;--mu:#8fa3c9;--bd:rgba(160,190,255,.16);--top:max(env(safe-area-inset-top),var(--tgt,0px));--bot:max(env(safe-area-inset-bottom),var(--tgb,0px))}
@@ -126,125 +125,452 @@ body.sh #shade{opacity:1;pointer-events:auto}body.sh #sheet{transform:translate(
 <div id="shade"></div>
 <div id="sheet" class="glass"><div class="grab"></div><div id="sc"></div></div>
 <div id="toast"></div>
+
 <script>
 /* ============ BUILDLY: настройка ============ */
 const CONFIG={
- API_URL: 'https://buildly-api-r52r.onrender.com',      // BACKEND: адрес вашего API, например 'https://api.example.com/v1'. Пока пуст: заявки НЕ отправляются.
-  MANAGER_URL:'',  // Ссылка на менеджера, например 'https://t.me/username'
-  VERSION:'1.0.0'
+ API_URL:'https://buildly.tatnet.app',
+ MANAGER_URL:'',
+ VERSION:'1.0.1'
 };
-/* ===== BACKEND: архитектура (в этом файле не реализована) =====
- 1) POST {API_URL}/orders: создать заявку. Заголовок X-Telegram-Init-Data = tg.initData.
-    Сервер обязан проверить подпись initData (HMAC-SHA256, ключ = HMAC("WebAppData", BOT_TOKEN)) и срок auth_date,
-    затем сохранить заявку. Тело: {category, description, budget, deadline, refs, contact:{telegram,email}, createdAt}.
-    Ответ: {id, status:'new', createdAt}.
- 2) GET {API_URL}/orders: заявки текущего пользователя:
-    [{id, category, description, budget, deadline, status, createdAt}], status: new|review|quote|work|test|done|cancelled.
- 3) Telegram-бот: после создания заявки сервер отправляет менеджеру сообщение через Bot API (sendMessage),
-    а клиенту присылает уведомление при смене статуса. Токен бота хранится только на сервере.
- 4) Email: сервер отправляет письмо на contact.email (SMTP, Resend, Postmark и т.п.).
- 5) CORS: разрешить домен GitHub Pages. Места, требующие backend, помечены в коде как BACKEND.
-================================================================= */
-const tg=window.Telegram&&Telegram.WebApp,inTg=!!(tg&&tg.initData),U=(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user)||null;
-const $=s=>document.querySelector(s),esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const ls={get:(k,d)=>{try{const v=JSON.parse(localStorage.getItem(k));return v==null?d:v}catch(e){return d}},set:(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
-let set=ls.get('buildly.set',{hap:true,anim:true}),D=ls.get('buildly.drafts',[]),R=[],ST='idle',OF='all',cur='',hist=['home'],busy=false,SH=false;
+
+/* ===== Telegram ===== */
+const tg=window.Telegram&&Telegram.WebApp;
+const inTg=!!(tg&&tg.initData);
+const U=(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user)||null;
+
+/* ===== Утилиты ===== */
+const $=s=>document.querySelector(s);
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ls={
+ get:(k,d)=>{try{const v=JSON.parse(localStorage.getItem(k));return v==null?d:v}catch(e){return d}},
+ set:(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
+};
+
+let set=ls.get('buildly.set',{hap:true,anim:true});
+let D=ls.get('buildly.drafts',[]);
+let R=ls.get('buildly.orders',[]);
+let ST='idle',OF='all',cur='',hist=['home'],busy=false,SH=false;
+
 const blank=()=>({cat:'',desc:'',budget:'',deadline:'',tg:U&&U.username?'@'+U.username:'',email:'',refs:''});
 let F=Object.assign(blank(),ls.get('buildly.form',{}));
 const save=()=>ls.set('buildly.form',F);
-function hap(t){if(!set.hap||!tg||!tg.HapticFeedback)return;try{if(t=='select')tg.HapticFeedback.selectionChanged();else if(['success','error','warning'].includes(t))tg.HapticFeedback.notificationOccurred(t);else tg.HapticFeedback.impactOccurred(t||'light')}catch(e){}}
-const I={home:'<path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',grid:'<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',plus:'<path d="M12 5v14M5 12h14"/>',list:'<path d="M9 6h12M9 12h12M9 18h12"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',user:'<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',web:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',bot:'<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 14h.01M15 14h.01"/>',pen:'<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',spark:'<path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/>',dots:'<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',arrow:'<path d="M5 12h14M13 6l6 6-6 6"/>',warn:'<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/>',chat:'<path d="M21 12a8 8 0 0 1-11.5 7.2L4 20l1-4.6A8 8 0 1 1 21 12z"/>'};
+
+function hap(t){
+ if(!set.hap||!tg||!tg.HapticFeedback)return;
+ try{
+  if(t=='select')tg.HapticFeedback.selectionChanged();
+  else if(['success','error','warning'].includes(t))tg.HapticFeedback.notificationOccurred(t);
+  else tg.HapticFeedback.impactOccurred(t||'light');
+ }catch(e){}
+}
+
+const I={
+ home:'<path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+ grid:'<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',
+ plus:'<path d="M12 5v14M5 12h14"/>',
+ list:'<path d="M9 6h12M9 12h12M9 18h12"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
+ user:'<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
+ web:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
+ bot:'<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 14h.01M15 14h.01"/>',
+ pen:'<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+ spark:'<path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/>',
+ dots:'<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
+ arrow:'<path d="M5 12h14M13 6l6 6-6 6"/>',
+ warn:'<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/>',
+ chat:'<path d="M21 12a8 8 0 0 1-11.5 7.2L4 20l1-4.6A8 8 0 1 1 21 12z"/>'
+};
+
 const ic=(n,s)=>`<svg viewBox="0 0 24 24" width="${s||22}" height="${s||22}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${I[n]}</svg>`;
-const CATS=[{id:'web',n:'Websites',d:'Лендинги, корпоративные сайты, интернет-магазины, веб-сервисы',i:'web',t:['Лендинг','Магазин','Веб-сервис']},{id:'tg',n:'Telegram Bots & Mini Apps',d:'Боты, Mini Apps, автоматизация, платежи и интеграции',i:'bot',t:['Бот','Mini App','Интеграции']},{id:'ux',n:'UI/UX Design',d:'Интерфейсы, прототипы, дизайн-системы, аудит юзабилити',i:'pen',t:['Прототип','Дизайн-система','Аудит']},{id:'br',n:'Branding',d:'Логотип, фирменный стиль, брендбук, визуальная идентичность',i:'spark',t:['Логотип','Айдентика','Брендбук']},{id:'ot',n:'Other Projects',d:'Задача не вписывается в категории? Опишите её, формат подберём вместе',i:'dots',t:['Любая идея','Консультация']}];
+
+const CATS=[
+ {id:'web',n:'Websites',d:'Лендинги, корпоративные сайты, интернет-магазины, веб-сервисы',i:'web',t:['Лендинг','Магазин','Веб-сервис']},
+ {id:'tg',n:'Telegram Bots & Mini Apps',d:'Боты, Mini Apps, автоматизация, платежи и интеграции',i:'bot',t:['Бот','Mini App','Интеграции']},
+ {id:'ux',n:'UI/UX Design',d:'Интерфейсы, прототипы, дизайн-системы, аудит юзабилити',i:'pen',t:['Прототип','Дизайн-система','Аудит']},
+ {id:'br',n:'Branding',d:'Логотип, фирменный стиль, брендбук, визуальная идентичность',i:'spark',t:['Логотип','Айдентика','Брендбук']},
+ {id:'ot',n:'Other Projects',d:'Задача не вписывается в категории? Опишите её, формат подберём вместе',i:'dots',t:['Любая идея','Консультация']}
+];
+
 const cat=id=>CATS.find(c=>c.id==id)||CATS[4];
 const STS=[['new','Новая'],['review','На рассмотрении'],['quote','Оценка и условия'],['work','В работе'],['test','Тестирование'],['done','Готово']];
 const HINTS=['Для кого продукт','Основные функции','Примеры и референсы','Интеграции'];
-const PG=['home','catalog','create','orders','profile'],NAV=[['home','Главная','home'],['catalog','Каталог','grid'],['create','Заказ','plus'],['orders','Заявки','list'],['profile','Профиль','user']];
+const PG=['home','catalog','create','orders','profile'];
+const NAV=[['home','Главная','home'],['catalog','Каталог','grid'],['create','Заказ','plus'],['orders','Заявки','list'],['profile','Профиль','user']];
 const fmt=x=>{try{return new Date(x).toLocaleDateString('ru-RU',{day:'numeric',month:'short'})}catch(e){return''}};
+
 const fld=(k,l,ph,ch,i,ty)=>`<div class="f glass rise" style="--i:${i}"><span>${l}</span><input data-k="${k}" type="${ty||'text'}" placeholder="${ph}" value="${esc(F[k])}" autocomplete="off" autocapitalize="off">${ch?`<div class="chips">${ch.map(c=>`<button class="chip" data-fill="${k}" data-v="${c}">${c}</button>`).join('')}</div>`:''}</div>`;
+
 const V={
 home:()=>`<div class="hero rise"><div class="orb" id="orb"><i></i><b>B</b></div><h1>Цифровые продукты под вашу идею</h1><p>BUILDLY принимает индивидуальные заказы на сайты, ботов, Mini Apps, дизайн и брендинг. Опишите задачу своими словами, и мы предложим решение.</p><div class="row"><button class="btn" data-go="create">Создать заказ</button><button class="btn ghost" data-go="catalog">Каталог</button></div></div>
 <h2 class="rise" style="--i:3">Как всё проходит</h2><div class="steps">${[['Опишите задачу','В свободной форме, без шаблонов и готовых пакетов.'],['Обсудим детали','Уточним требования, сроки и бюджет.'],['Запустим разработку','Статус каждого этапа виден в разделе «Заявки».']].map((s,i)=>`<div class="st glass rise" style="--i:${i+4}"><span class="n">${i+1}</span><div><b>${s[0]}</b><span>${s[1]}</span></div></div>`).join('')}</div>
 <h2 class="rise" style="--i:7">Направления</h2><div class="sc rise" style="--i:8">${CATS.map(c=>`<button class="mini glass" data-cat="${c.id}"><span class="ico">${ic(c.i,24)}</span><b>${c.n}</b></button>`).join('')}</div>`,
+
 catalog:()=>`<h2 class="rise">Каталог</h2><p class="rise" style="--i:1">Выберите направление или опишите нестандартную задачу. Список не ограничивает ваш заказ.</p><div class="grid">${CATS.map((c,i)=>`<button class="cc glass rise" style="--i:${i+2}" data-cat="${c.id}"><span class="ico">${ic(c.i,26)}</span><span class="tx"><b>${c.n}</b><small>${c.d}</small><span class="tags">${c.t.map(t=>`<em>${t}</em>`).join('')}</span></span><span class="ar">${ic('arrow',18)}</span></button>`).join('')}</div>`,
+
 create:()=>`<h2 class="rise">Новый заказ</h2><p class="rise" style="--i:1">Опишите продукт так, как вы его видите. Чем больше деталей, тем точнее оценка.</p><div class="meter rise" style="--i:2"><i id="mbar"></i></div><div class="mu sm rise" style="--i:2" id="mtxt"></div>
 <div class="lab rise" style="--i:3">Направление</div><div class="chips sc rise" style="--i:3">${CATS.map(c=>`<button class="chip cat ${F.cat==c.id?'on':''}" data-pick="${c.id}">${c.n}</button>`).join('')}</div>
 <div class="f glass rise" style="--i:4"><span>Что нужно создать</span><textarea id="desc" data-k="desc" rows="6" placeholder="Расскажите о задаче: что должен делать продукт, для кого он, какие у вас есть идеи и примеры">${esc(F.desc)}</textarea><div class="ft"><div class="chips">${HINTS.map(h=>`<button class="chip" data-hint="${h}">+ ${h}</button>`).join('')}</div><small id="cnt"></small></div></div>
 ${fld('budget','Бюджет','Например, 150 000 ₽ или «обсудим»',['до 50 000 ₽','50–150 тыс. ₽','150–500 тыс. ₽','от 500 тыс. ₽'],5)}${fld('deadline','Срок','Когда нужен результат',['Срочно','1–2 месяца','Без жёсткого срока'],6)}${fld('tg','Telegram для связи','@username',0,7)}${fld('email','Email для уведомлений','name@example.com',0,8,'email')}${fld('refs','Ссылки и референсы','Сайты, файлы и примеры, которые нравятся',0,9)}
 ${inTg?'':`<button class="btn rise" style="--i:10;width:100%;margin-top:16px" data-act="submit">Отправить заявку</button>`}
-${CONFIG.API_URL?'':`<div class="dev glass rise" style="--i:11"><b>Сервер не подключён</b><span>В CONFIG.API_URL не указан адрес backend, поэтому заявки не отправляются. Заявка сохранится на устройстве как черновик.</span></div>`}`,
-orders:()=>{const all=[...D.map(d=>Object.assign({},d,{draft:1})),...R].filter(o=>OF=='all'||(OF=='done'?['done','cancelled'].includes(o.status):o.draft||!['done','cancelled'].includes(o.status)));
-const seg=`<div class="seg glass rise" style="--i:1">${[['all','Все'],['act','Активные'],['done','Завершённые']].map(f=>`<button data-flt="${f[0]}" class="${OF==f[0]?'on':''}">${f[1]}</button>`).join('')}</div>`;
-let body='';if(ST=='load')body='<div class="skel"></div><div class="skel"></div>';else if(ST=='err')body=`<div class="empty"><div class="ico glass">${ic('warn',28)}</div><b>Не удалось загрузить заявки</b><p>Проверьте соединение и попробуйте снова.</p><button class="btn" data-act="reload">Повторить</button></div>`;
-else if(!all.length)body=`<div class="empty rise"><div class="ico glass">${ic('list',28)}</div><b>Заявок пока нет</b><p>${CONFIG.API_URL?'Создайте первый заказ, и он появится здесь.':'Статусы заявок загружаются с вашего backend (GET /orders). Он пока не подключён.'}</p><button class="btn" data-go="create">Создать заказ</button></div>`;
-else body=all.map((o,i)=>{const k=o.draft?'d'+o.lid:'r'+o.id,ix=STS.findIndex(s=>s[0]==o.status),c=cat(o.category);return`<button class="ord glass rise" style="--i:${i+2}" data-order="${k}"><div class="h"><span class="pill ${o.draft?'dr':o.status=='done'?'ok':o.status=='cancelled'?'no':''}">${o.draft?'Черновик':o.status=='cancelled'?'Отменена':(STS[ix]||['',o.status])[1]}</span><span class="mu sm">${fmt(o.createdAt)}</span></div><b>${c.n}</b><div class="d">${esc(o.description)}</div>${o.draft||o.status=='cancelled'?'':`<div class="bar"><i style="width:${(ix+1)/STS.length*100}%"></i></div>`}</button>`}).join('');
-return`<h2 class="rise">Мои заявки</h2>${seg}${body}`},
-profile:()=>{const nm=U?esc([U.first_name,U.last_name].filter(Boolean).join(' ')):'Гость';const av=U&&U.photo_url?`style="background-image:url('${esc(U.photo_url)}')"`:'';
-const row=(ico,t,s,r,a)=>`<div class="set glass rise" ${a||''}><span class="ico" style="width:40px;height:40px;border-radius:14px">${ic(ico,20)}</span><div class="t"><b>${t}</b><small>${s}</small></div>${r}</div>`;
-return`<div class="me glass rise"><div class="av" ${av}>${U&&U.photo_url?'':esc((U&&U.first_name||'B')[0])}</div><div><b>${nm}</b><span class="mu">${U&&U.username?'@'+esc(U.username):inTg?'':'Откройте приложение в Telegram'}</span>${U?`<div class="mu sm">ID ${U.id}</div>`:''}</div></div>
+${CONFIG.API_URL?'':`<div class="dev glass rise" style="--i:11"><b>Сервер не подключён</b><span>В CONFIG.API_URL не указан адрес backend.</span></div>`}`,
+
+orders:()=>{
+ const all=[...D.map(d=>Object.assign({},d,{draft:1})),...R].filter(o=>OF=='all'||(OF=='done'?['done','cancelled'].includes(o.status):o.draft||!['done','cancelled'].includes(o.status)));
+ const seg=`<div class="seg glass rise" style="--i:1">${[['all','Все'],['act','Активные'],['done','Завершённые']].map(f=>`<button data-flt="${f[0]}" class="${OF==f[0]?'on':''}">${f[1]}</button>`).join('')}</div>`;
+ let body='';
+ if(ST=='load')body='<div class="skel"></div><div class="skel"></div>';
+ else if(ST=='err')body=`<div class="empty"><div class="ico glass">${ic('warn',28)}</div><b>Не удалось загрузить заявки</b><p>Проверьте соединение и попробуйте снова.</p><button class="btn" data-act="reload">Повторить</button></div>`;
+ else if(!all.length)body=`<div class="empty rise"><div class="ico glass">${ic('list',28)}</div><b>Заявок пока нет</b><p>Создайте первый заказ, и он появится здесь.</p><button class="btn" data-go="create">Создать заказ</button></div>`;
+ else body=all.map((o,i)=>{
+  const k=o.draft?'d'+o.lid:'r'+o.id,ix=STS.findIndex(s=>s[0]==o.status),c=cat(o.category);
+  return`<button class="ord glass rise" style="--i:${i+2}" data-order="${k}"><div class="h"><span class="pill ${o.draft?'dr':o.status=='done'?'ok':o.status=='cancelled'?'no':''}">${o.draft?'Черновик':o.status=='cancelled'?'Отменена':(STS[ix]||['',o.status])[1]}</span><span class="mu sm">${fmt(o.createdAt)}</span></div><b>${c.n}</b><div class="d">${esc(o.description)}</div>${o.draft||o.status=='cancelled'?'':`<div class="bar"><i style="width:${(ix+1)/STS.length*100}%"></i></div>`}</button>`
+ }).join('');
+ return`<h2 class="rise">Мои заявки</h2>${seg}${body}`
+},
+
+profile:()=>{
+ const nm=U?esc([U.first_name,U.last_name].filter(Boolean).join(' ')):'Гость';
+ const av=U&&U.photo_url?`style="background-image:url('${esc(U.photo_url)}')"`:'';
+ const row=(ico,t,s,r,a)=>`<div class="set glass rise" ${a||''}><span class="ico" style="width:40px;height:40px;border-radius:14px">${ic(ico,20)}</span><div class="t"><b>${t}</b><small>${s}</small></div>${r}</div>`;
+ return`<div class="me glass rise"><div class="av" ${av}>${U&&U.photo_url?'':esc((U&&U.first_name||'B')[0])}</div><div><b>${nm}</b><span class="mu">${U&&U.username?'@'+esc(U.username):inTg?'':'Откройте приложение в Telegram'}</span>${U?`<div class="mu sm">ID ${U.id}</div>`:''}</div></div>
 <h2 class="rise" style="--i:2">Настройки</h2>
-${row('spark','Тактильный отклик','Вибрация при нажатиях',`<div class="sw ${set.hap?'on':''}" data-tog="hap"></div>`,'style="--i:3"')}${row('grid','Анимации','Эффекты и переходы',`<div class="sw ${set.anim?'on':''}" data-tog="anim"></div>`,'style="--i:4"')}
+${row('spark','Тактильный отклик','Вибрация при нажатиях',`<div class="sw ${set.hap?'on':''}" data-tog="hap"></div>`,'style="--i:3"')}
+${row('grid','Анимации','Эффекты и переходы',`<div class="sw ${set.anim?'on':''}" data-tog="anim"></div>`,'style="--i:4"')}
 ${row('chat','Уведомления','Придут в Telegram и на email после подключения backend','<span class="pill dr">Нужен backend</span>','style="--i:5"')}
-${row('web','Backend',CONFIG.API_URL?'Подключён':'Не подключён: укажите CONFIG.API_URL',`<span class="dot ${CONFIG.API_URL?'ok':''}"></span>`,'style="--i:6"')}
+${row('web','Backend',CONFIG.API_URL?'Подключён':'Не подключён',`<span class="dot ${CONFIG.API_URL?'ok':''}"></span>`,'style="--i:6"')}
 ${CONFIG.MANAGER_URL?`<button class="btn ghost rise" style="--i:7;width:100%;margin-top:14px" data-act="mgr">Написать менеджеру</button>`:''}
-<p class="sm rise" style="--i:8;text-align:center;margin-top:22px">BUILDLY ${CONFIG.VERSION}</p>`}};
+<p class="sm rise" style="--i:8;text-align:center;margin-top:22px">BUILDLY ${CONFIG.VERSION}</p>`
+}
+};
+
 function draw(n){const e=$('#p-'+n);if(e)e.innerHTML=V[n]()}
 function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>t.classList.remove('on'),2800)}
 function openSheet(h){$('#sc').innerHTML=h;SH=true;document.body.classList.add('sh');sync()}
 function closeSheet(){SH=false;document.body.classList.remove('sh');sync()}
-function sync(){if(!inTg)return;try{const m=tg.MainButton;if(cur=='create'&&!SH)m.setParams({text:busy?'Отправляем…':'Отправить заявку',color:'#2f6bff',text_color:'#ffffff',is_active:!busy,is_visible:true});else m.hide();(SH||hist.length>1)?tg.BackButton.show():tg.BackButton.hide()}catch(e){}}
-function refresh(){const d=F.desc.trim().length,s=(F.cat?15:0)+Math.min(d/180,1)*50+(F.budget?10:0)+(F.deadline?10:0)+((F.tg||F.email)?15:0),b=$('#mbar');if(!b)return;b.style.width=s+'%';$('#mtxt').textContent=s<40?'Добавьте больше деталей':s<80?'Хорошо, уже можно отправлять':'Отличное описание';$('#cnt').textContent=d+' симв.'}
-function validate(){if(!F.cat)return'Выберите направление';if(F.desc.trim().length<20)return'Опишите задачу подробнее: минимум 20 символов';if(!F.tg.trim()&&!F.email.trim())return'Укажите Telegram или email для связи';if(F.email&&!/^\S+@\S+\.\S+$/.test(F.email))return'Проверьте адрес email';return''}
-function moveInd(){const i=PG.indexOf(cur);$('#ind').style.setProperty('--x',i*100+'%');document.querySelectorAll('.nb').forEach((b,j)=>b.classList.toggle('on',j==i))}
-function go(p,back){if(p==cur)return;const a=PG.indexOf(cur),b=PG.indexOf(p),el=$('#p-'+p);if(cur)$('#p-'+cur).classList.remove('on');el.style.setProperty('--dx',b>a?'34px':'-34px');el.classList.remove('on');void el.offsetWidth;el.classList.add('on');el.scrollTop=0;if(!back){const i=hist.indexOf(p);i>=0?hist.length=i+1:hist.push(p)}cur=p;moveInd();if(p=='orders')loadOrders();hap('select');sync()}
-function back(){if(SH){closeSheet();return}if(hist.length>1){hist.pop();go(hist[hist.length-1],true)}}
-async function loadOrders(){if(!CONFIG.API_URL){R=[];ST='off';draw('orders');return}ST='load';draw('orders');
- try{/* BACKEND: GET {API_URL}/orders, возвращает заявки пользователя */const r=await fetch(CONFIG.API_URL+'/orders',{headers:{'X-Telegram-Init-Data':tg?tg.initData:''}});if(!r.ok)throw 0;R=await r.json();ST='ok'}catch(e){ST='err'}draw('orders')}
-async function submit(draft){if(busy)return;const o=draft||{category:F.cat,description:F.desc.trim(),budget:F.budget||null,deadline:F.deadline||null,refs:F.refs||null,contact:{telegram:F.tg||null,email:F.email||null},createdAt:new Date().toISOString()};
- if(!draft){const er=validate();if(er){hap('error');toast(er);const x=$('#p-create .f');x&&(x.classList.remove('shake'),void x.offsetWidth,x.classList.add('shake'));return}}
- const clear=()=>{F=blank();save();draw('create');refresh()};
- if(!CONFIG.API_URL){/* BACKEND: здесь должна быть отправка заявки на сервер. Пока сохраняем только черновик. */
-  if(!draft){D.push(Object.assign({},o,{lid:Date.now()}));ls.set('buildly.drafts',D);clear()}
-  hap('warning');go('orders');draw('orders');openSheet(`<h3>Заявка не отправлена</h3><p>Сервер приёма заявок пока не подключён. Заявка сохранена как черновик на этом устройстве и появится в разделе «Заявки».</p><button class="btn ghost" data-act="close">Понятно</button>`);return}
- busy=true;sync();try{inTg&&tg.MainButton.showProgress();
-  /* BACKEND: POST {API_URL}/orders, сервер проверяет initData, сохраняет заявку, уведомляет бота и email */
-  const r=await fetch(CONFIG.API_URL+'/orders',{method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':tg?tg.initData:''},body:JSON.stringify(o)});if(!r.ok)throw 0;await r.json();
-  if(draft){D=D.filter(x=>x.lid!==draft.lid);ls.set('buildly.drafts',D)}else clear();
-  hap('success');busy=false;go('orders');await loadOrders();openSheet(`<h3>Заявка отправлена</h3><p>Мы получили вашу заявку. Статус будет обновляться в разделе «Заявки».</p><button class="btn" data-act="close">Готово</button>`)}
- catch(e){hap('error');toast('Не удалось отправить заявку. Проверьте соединение и повторите')}
- busy=false;try{inTg&&tg.MainButton.hideProgress()}catch(e){}sync()}
-function showOrder(k){const o=[...D.map(d=>Object.assign({},d,{draft:1})),...R].find(x=>(x.draft?'d'+x.lid:'r'+x.id)==k);if(!o)return;const ix=STS.findIndex(s=>s[0]==o.status);
- openSheet(`<h3>${cat(o.category).n}</h3><span class="pill ${o.draft?'dr':''}">${o.draft?'Черновик, не отправлен':o.status=='cancelled'?'Отменена':(STS[ix]||['',o.status])[1]}</span><p style="margin-top:12px;white-space:pre-wrap;color:var(--tx)">${esc(o.description)}</p>${o.budget?`<p class="sm">Бюджет: ${esc(o.budget)}</p>`:''}${o.deadline?`<p class="sm">Срок: ${esc(o.deadline)}</p>`:''}
+
+function sync(){
+ if(!inTg)return;
+ try{
+  const m=tg.MainButton;
+  if(cur=='create'&&!SH)m.setParams({text:busy?'Отправляем…':'Отправить заявку',color:'#2f6bff',text_color:'#ffffff',is_active:!busy,is_visible:true});
+  else m.hide();
+  (SH||hist.length>1)?tg.BackButton.show():tg.BackButton.hide();
+ }catch(e){}
+}
+
+function refresh(){
+ const d=F.desc.trim().length;
+ const s=(F.cat?15:0)+Math.min(d/180,1)*50+(F.budget?10:0)+(F.deadline?10:0)+((F.tg||F.email)?15:0);
+ const b=$('#mbar');
+ if(!b)return;
+ b.style.width=s+'%';
+ $('#mtxt').textContent=s<40?'Добавьте больше деталей':s<80?'Хорошо, уже можно отправлять':'Отличное описание';
+ $('#cnt').textContent=d+' симв.';
+}
+
+function validate(){
+ if(!F.cat)return'Выберите направление';
+ if(F.desc.trim().length<20)return'Опишите задачу подробнее: минимум 20 символов';
+ if(!F.tg.trim()&&!F.email.trim())return'Укажите Telegram или email для связи';
+ if(F.email&&!/^\S+@\S+\.\S+$/.test(F.email))return'Проверьте адрес email';
+ return'';
+}
+
+function moveInd(){
+ const i=PG.indexOf(cur);
+ $('#ind').style.setProperty('--x',i*100+'%');
+ document.querySelectorAll('.nb').forEach((b,j)=>b.classList.toggle('on',j==i));
+}
+
+function go(p,back){
+ if(p==cur)return;
+ const a=PG.indexOf(cur),b=PG.indexOf(p),el=$('#p-'+p);
+ if(cur)$('#p-'+cur).classList.remove('on');
+ el.style.setProperty('--dx',b>a?'34px':'-34px');
+ el.classList.remove('on');void el.offsetWidth;el.classList.add('on');el.scrollTop=0;
+ if(!back){const i=hist.indexOf(p);i>=0?hist.length=i+1:hist.push(p)}
+ cur=p;moveInd();if(p=='orders')loadOrders();hap('select');sync();
+}
+
+function back(){
+ if(SH){closeSheet();return}
+ if(hist.length>1){hist.pop();go(hist[hist.length-1],true)}
+}
+
+/* Загрузка заявок.
+   Текущий backend пока не имеет GET /orders.
+   Поэтому отображаем локально сохранённую историю. */
+async function loadOrders(){
+ ST='ok';
+ R=ls.get('buildly.orders',[]);
+ draw('orders');
+}
+
+/* Отправка заказа */
+async function submit(draft){
+ if(busy)return;
+
+ const o=draft||{
+  category:F.cat,
+  description:F.desc.trim(),
+  budget:F.budget||null,
+  deadline:F.deadline||null,
+  refs:F.refs||null,
+  contact:{
+   telegram:F.tg||null,
+   email:F.email||null
+  },
+  createdAt:new Date().toISOString()
+ };
+
+ if(!draft){
+  const er=validate();
+  if(er){
+   hap('error');toast(er);
+   const x=$('#p-create .f');
+   x&&(x.classList.remove('shake'),void x.offsetWidth,x.classList.add('shake'));
+   return;
+  }
+ }
+
+ const clear=()=>{
+  F=blank();
+  save();
+  draw('create');
+  refresh();
+ };
+
+ if(!CONFIG.API_URL){
+  if(!draft){
+   D.push(Object.assign({},o,{lid:Date.now()}));
+   ls.set('buildly.drafts',D);
+   clear();
+  }
+  hap('warning');
+  go('orders');
+  openSheet(`<h3>Сервер не подключён</h3><p>Заявка сохранена как черновик на этом устройстве, но не отправлена.</p><button class="btn ghost" data-act="close">Понятно</button>`);
+  return;
+ }
+
+ busy=true;
+ sync();
+
+ try{
+  if(inTg)tg.MainButton.showProgress();
+
+  const response=await fetch(CONFIG.API_URL+'/orders',{
+   method:'POST',
+   headers:{
+    'Content-Type':'application/json',
+    ...(tg&&tg.initData?{'X-Telegram-Init-Data':tg.initData}:{})
+   },
+   body:JSON.stringify(o)
+  });
+
+  let result={};
+  try{result=await response.json()}catch(e){}
+
+  if(!response.ok||result.success===false){
+   throw new Error(result.error||'Сервер не принял заявку');
+  }
+
+  /* Сохраняем локальную копию отправленной заявки */
+  const savedOrder={
+   id:result.id||Date.now(),
+   category:o.category,
+   description:o.description,
+   budget:o.budget,
+   deadline:o.deadline,
+   refs:o.refs,
+   contact:o.contact,
+   createdAt:o.createdAt||new Date().toISOString(),
+   status:result.status||'new'
+  };
+
+  R=ls.get('buildly.orders',[]);
+  R.unshift(savedOrder);
+  ls.set('buildly.orders',R);
+
+  if(draft){
+   D=D.filter(x=>x.lid!==draft.lid);
+   ls.set('buildly.drafts',D);
+  }else{
+   clear();
+  }
+
+  hap('success');
+  busy=false;
+  go('orders');
+  await loadOrders();
+
+  openSheet(`<h3>Заявка отправлена</h3><p>Сервер BUILDLY принял вашу заявку и отправил уведомление команде. Заявка сохранена в истории на этом устройстве.</p><button class="btn" data-act="close">Готово</button>`);
+
+ }catch(e){
+  hap('error');
+  toast(e.message||'Не удалось отправить заявку. Проверьте соединение и повторите');
+ }finally{
+  busy=false;
+  try{if(inTg)tg.MainButton.hideProgress()}catch(e){}
+  sync();
+ }
+}
+
+function showOrder(k){
+ const o=[...D.map(d=>Object.assign({},d,{draft:1})),...R].find(x=>(x.draft?'d'+x.lid:'r'+x.id)==k);
+ if(!o)return;
+
+ const ix=STS.findIndex(s=>s[0]==o.status);
+
+ openSheet(`<h3>${cat(o.category).n}</h3>
+ <span class="pill ${o.draft?'dr':''}">${o.draft?'Черновик, не отправлен':o.status=='cancelled'?'Отменена':(STS[ix]||['',o.status])[1]}</span>
+ <p style="margin-top:12px;white-space:pre-wrap;color:var(--tx)">${esc(o.description)}</p>
+ ${o.budget?`<p class="sm">Бюджет: ${esc(o.budget)}</p>`:''}
+ ${o.deadline?`<p class="sm">Срок: ${esc(o.deadline)}</p>`:''}
  ${o.draft?`<button class="btn" data-act="send" data-id="${o.lid}">Отправить</button><button class="btn ghost" data-act="del" data-id="${o.lid}">Удалить черновик</button>`:o.status=='cancelled'?'':`<div class="tl">${STS.map((s,i)=>`<div class="${i<=ix?'dn':''}">${s[1]}</div>`).join('')}</div>`}
- ${!o.draft&&CONFIG.MANAGER_URL?`<button class="btn ghost" data-act="mgr">Написать менеджеру</button>`:''}`)}
-document.addEventListener('click',e=>{const t=e.target.closest('[data-go],[data-cat],[data-pick],[data-fill],[data-hint],[data-act],[data-order],[data-tog],[data-flt]');if(!t||!t.dataset)return;const d=t.dataset;
- if(d.go){go(d.go)}else if(d.cat){F.cat=d.cat;save();document.querySelectorAll('.cat').forEach(b=>b.classList.toggle('on',b.dataset.pick==F.cat));refresh();hap('light');go('create')}
- else if(d.pick){F.cat=d.pick;save();document.querySelectorAll('.cat').forEach(b=>b.classList.toggle('on',b.dataset.pick==F.cat));refresh();hap('select')}
- else if(d.fill){F[d.fill]=d.v;save();const i=document.querySelector(`[data-k="${d.fill}"]`);i&&(i.value=d.v);refresh();hap('select')}
- else if(d.hint){const x=$('#desc');F.desc+=(F.desc&&!/\n$/.test(F.desc)?'\n':'')+d.hint+': ';x.value=F.desc;x.focus();save();refresh();hap('light')}
- else if(d.order){showOrder(d.order);hap('light')}
- else if(d.flt){OF=d.flt;draw('orders');hap('select')}
- else if(d.tog){set[d.tog]=!set[d.tog];ls.set('buildly.set',set);t.classList.toggle('on',set[d.tog]);document.body.classList.toggle('calm',!set.anim);hap('medium')}
- else if(d.act=='submit')submit();else if(d.act=='close')closeSheet();else if(d.act=='reload')loadOrders();
- else if(d.act=='send'){const x=D.find(z=>String(z.lid)==d.id);closeSheet();x&&submit(x)}
- else if(d.act=='del'){D=D.filter(z=>String(z.lid)!=d.id);ls.set('buildly.drafts',D);closeSheet();draw('orders');hap('medium')}
- else if(d.act=='mgr'){const u=CONFIG.MANAGER_URL;tg&&tg.openTelegramLink&&/t\.me/.test(u)?tg.openTelegramLink(u):window.open(u,'_blank')}});
+ ${!o.draft&&CONFIG.MANAGER_URL?`<button class="btn ghost" data-act="mgr">Написать менеджеру</button>`:''}`);
+}
+
+/* Обработка действий интерфейса */
+document.addEventListener('click',e=>{
+ const t=e.target.closest('[data-go],[data-cat],[data-pick],[data-fill],[data-hint],[data-act],[data-order],[data-tog],[data-flt]');
+ if(!t||!t.dataset)return;
+ const d=t.dataset;
+
+ if(d.go){
+  go(d.go);
+ }else if(d.cat){
+  F.cat=d.cat;save();
+  document.querySelectorAll('.cat').forEach(b=>b.classList.toggle('on',b.dataset.pick==F.cat));
+  refresh();hap('light');go('create');
+ }else if(d.pick){
+  F.cat=d.pick;save();
+  document.querySelectorAll('.cat').forEach(b=>b.classList.toggle('on',b.dataset.pick==F.cat));
+  refresh();hap('select');
+ }else if(d.fill){
+  F[d.fill]=d.v;save();
+  const i=document.querySelector(`[data-k="${d.fill}"]`);
+  i&&(i.value=d.v);refresh();hap('select');
+ }else if(d.hint){
+  const x=$('#desc');
+  F.desc+=(F.desc&&!/\n$/.test(F.desc)?'\n':'')+d.hint+': ';
+  x.value=F.desc;x.focus();save();refresh();hap('light');
+ }else if(d.order){
+  showOrder(d.order);hap('light');
+ }else if(d.flt){
+  OF=d.flt;draw('orders');hap('select');
+ }else if(d.tog){
+  set[d.tog]=!set[d.tog];
+  ls.set('buildly.set',set);
+  t.classList.toggle('on',set[d.tog]);
+  document.body.classList.toggle('calm',!set.anim);
+  hap('medium');
+ }else if(d.act=='submit'){
+  submit();
+ }else if(d.act=='close'){
+  closeSheet();
+ }else if(d.act=='reload'){
+  loadOrders();
+ }else if(d.act=='send'){
+  const x=D.find(z=>String(z.lid)==d.id);
+  closeSheet();x&&submit(x);
+ }else if(d.act=='del'){
+  D=D.filter(z=>String(z.lid)!=d.id);
+  ls.set('buildly.drafts',D);
+  closeSheet();draw('orders');hap('medium');
+ }else if(d.act=='mgr'){
+  const u=CONFIG.MANAGER_URL;
+  tg&&tg.openTelegramLink&&/t\.me/.test(u)?tg.openTelegramLink(u):window.open(u,'_blank');
+ }
+});
+
 $('#shade').addEventListener('click',closeSheet);
-document.addEventListener('input',e=>{const k=e.target.dataset&&e.target.dataset.k;if(k){F[k]=e.target.value;save();refresh()}});
-document.addEventListener('focusin',e=>{if(/INPUT|TEXTAREA/.test(e.target.tagName))$('#nav').classList.add('hide')});
-document.addEventListener('focusout',()=>setTimeout(()=>{if(!/INPUT|TEXTAREA/.test((document.activeElement||{}).tagName))$('#nav').classList.remove('hide')},80));
-function gloss(e){const g=e.target.closest&&e.target.closest('.glass,.btn');if(!g)return;const r=g.getBoundingClientRect();g.style.setProperty('--mx',e.clientX-r.left+'px');g.style.setProperty('--my',e.clientY-r.top+'px');
- if(e.type=='pointerdown'&&g.classList.contains('btn')){const s=document.createElement('span'),z=Math.max(r.width,r.height)*2;s.className='rip';s.style.cssText=`width:${z}px;height:${z}px;left:${e.clientX-r.left-z/2}px;top:${e.clientY-r.top-z/2}px`;g.appendChild(s);setTimeout(()=>s.remove(),700)}}
-addEventListener('pointermove',gloss,{passive:true});addEventListener('pointerdown',gloss,{passive:true});
-addEventListener('pointermove',e=>{const o=$('#orb');if(!o||cur!='home')return;const r=o.getBoundingClientRect();o.style.setProperty('--ry',((e.clientX-r.left-r.width/2)/r.width*18)+'deg');o.style.setProperty('--rx',(-(e.clientY-r.top-r.height/2)/r.height*18)+'deg')},{passive:true});
-/* ===== запуск ===== */
+
+document.addEventListener('input',e=>{
+ const k=e.target.dataset&&e.target.dataset.k;
+ if(k){F[k]=e.target.value;save();refresh()}
+});
+
+document.addEventListener('focusin',e=>{
+ if(/INPUT|TEXTAREA/.test(e.target.tagName))$('#nav').classList.add('hide');
+});
+
+document.addEventListener('focusout',()=>{
+ setTimeout(()=>{
+  if(!/INPUT|TEXTAREA/.test((document.activeElement||{}).tagName))$('#nav').classList.remove('hide');
+ },80);
+});
+
+function gloss(e){
+ const g=e.target.closest&&e.target.closest('.glass,.btn');
+ if(!g)return;
+ const r=g.getBoundingClientRect();
+ g.style.setProperty('--mx',e.clientX-r.left+'px');
+ g.style.setProperty('--my',e.clientY-r.top+'px');
+
+ if(e.type=='pointerdown'&&g.classList.contains('btn')){
+  const s=document.createElement('span'),z=Math.max(r.width,r.height)*2;
+  s.className='rip';
+  s.style.cssText=`width:${z}px;height:${z}px;left:${e.clientX-r.left-z/2}px;top:${e.clientY-r.top-z/2}px`;
+  g.appendChild(s);
+  setTimeout(()=>s.remove(),700);
+ }
+}
+
+addEventListener('pointermove',gloss,{passive:true});
+addEventListener('pointerdown',gloss,{passive:true});
+
+addEventListener('pointermove',e=>{
+ const o=$('#orb');
+ if(!o||cur!='home')return;
+ const r=o.getBoundingClientRect();
+ o.style.setProperty('--ry',((e.clientX-r.left-r.width/2)/r.width*18)+'deg');
+ o.style.setProperty('--rx',(-(e.clientY-r.top-r.height/2)/r.height*18)+'deg');
+},{passive:true});
+
+/* ===== Запуск приложения ===== */
 const app=$('#app'),nav=$('#nav');
-PG.forEach(n=>{app.insertAdjacentHTML('beforeend',`<section class="page" id="p-${n}"></section>`);draw(n)});
-NAV.forEach(n=>{const b=document.createElement('button');b.className='nb';b.innerHTML=ic(n[2])+'<span>'+n[1]+'</span>';b.onclick=()=>go(n[0]);nav.appendChild(b)});
+
+PG.forEach(n=>{
+ app.insertAdjacentHTML('beforeend',`<section class="page" id="p-${n}"></section>`);
+ draw(n);
+});
+
+NAV.forEach(n=>{
+ const b=document.createElement('button');
+ b.className='nb';
+ b.innerHTML=ic(n[2])+'<span>'+n[1]+'</span>';
+ b.onclick=()=>go(n[0]);
+ nav.appendChild(b);
+});
+
 document.body.classList.toggle('calm',!set.anim);
-if(tg){try{tg.ready();tg.expand();tg.disableVerticalSwipes&&tg.disableVerticalSwipes();tg.setHeaderColor('#040a1c');tg.setBackgroundColor('#040a1c');tg.setBottomBarColor&&tg.setBottomBarColor('#040a1c');tg.MainButton.onClick(()=>submit());tg.BackButton.onClick(back);
- const sa=()=>{const r=document.documentElement.style,a=tg.safeAreaInset||{},c=tg.contentSafeAreaInset||{};r.setProperty('--tgt',(a.top||0)+(c.top||0)+'px');r.setProperty('--tgb',(a.bottom||0)+'px')};sa();tg.onEvent('safeAreaChanged',sa);tg.onEvent('contentSafeAreaChanged',sa)}catch(e){}}
-go('home',true);refresh();
+
+if(tg){
+ try{
+  tg.ready();
+  tg.expand();
+  tg.disableVerticalSwipes&&tg.disableVerticalSwipes();
+  tg.setHeaderColor('#040a1c');
+  tg.setBackgroundColor('#040a1c');
+  tg.setBottomBarColor&&tg.setBottomBarColor('#040a1c');
+  tg.MainButton.onClick(()=>submit());
+  tg.BackButton.onClick(back);
+
+  const sa=()=>{
+   const r=document.documentElement.style;
+   const a=tg.safeAreaInset||{},c=tg.contentSafeAreaInset||{};
+   r.setProperty('--tgt',(a.top||0)+(c.top||0)+'px');
+   r.setProperty('--tgb',(a.bottom||0)+'px');
+  };
+
+  sa();
+  tg.onEvent('safeAreaChanged',sa);
+  tg.onEvent('contentSafeAreaChanged',sa);
+ }catch(e){}
+}
+
+go('home',true);
+refresh();
 </script>
 </body>
 </html>
